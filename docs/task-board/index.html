@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SIC task board — SICEscrow on Base</title>
+<style>
+  :root { color-scheme: light dark; --fg:#111; --muted:#666; --line:#d6d6d6; --bg:#fff; --card:#fafafa;
+          --open:#0a7d2c; --done:#4a5568; --warn:#8a5a00; --err:#a11; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg:#e9e9e9; --muted:#9aa0a6; --line:#333; --bg:#141414; --card:#1b1b1b;
+            --open:#5ddb8e; --done:#a0a8b4; --warn:#f0c060; --err:#ff8080; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:1.25rem; font:15px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+         color:var(--fg); background:var(--bg); }
+  header { display:flex; flex-wrap:wrap; gap:.75rem 1.25rem; align-items:baseline; justify-content:space-between; }
+  h1 { font-size:1.15rem; margin:0; }
+  h1 small { font-weight:400; color:var(--muted); font-size:.8rem; }
+  .meta { color:var(--muted); font-size:.8rem; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .meta a { color:inherit; }
+  .bar { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; margin:.9rem 0 1rem; }
+  .bar label { font-size:.85rem; color:var(--muted); }
+  select, button { font:inherit; padding:.35rem .6rem; border:1px solid var(--line); border-radius:6px;
+                   background:var(--card); color:var(--fg); }
+  button { cursor:pointer; }
+  button:disabled { opacity:.55; cursor:progress; }
+  .stats { display:flex; flex-wrap:wrap; gap:1rem; margin-left:auto; font-size:.85rem; color:var(--muted); }
+  .stats b { color:var(--fg); font-variant-numeric:tabular-nums; }
+  table { width:100%; border-collapse:collapse; font-size:.875rem; }
+  th, td { text-align:left; padding:.5rem .6rem; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:.75rem; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); font-weight:600; }
+  td.num { font-variant-numeric:tabular-nums; white-space:nowrap; }
+  tr.open { background:color-mix(in srgb, var(--open) 9%, transparent); }
+  tr.open td:first-child { box-shadow: inset 3px 0 0 var(--open); }
+  .badge { display:inline-block; padding:.05rem .45rem; border-radius:999px; border:1px solid currentColor;
+           font-size:.75rem; font-weight:600; }
+  .s-Open { color:var(--open); }
+  .s-Accepted,.s-Refunded,.s-Resolved,.s-Cancelled,.s-None { color:var(--done); }
+  .s-Assigned,.s-Submitted,.s-Disputed { color:var(--warn); }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.8rem; }
+  .muted { color:var(--muted); }
+  .trunc { max-width:9rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:inline-block; vertical-align:bottom; }
+  #status { font-size:.85rem; min-height:1.3rem; }
+  #status.err { color:var(--err); }
+  #status.ok { color:var(--muted); }
+  footer { margin-top:1.5rem; font-size:.8rem; color:var(--muted); }
+  @media (max-width:640px) { th.hide-sm, td.hide-sm { display:none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>SIC task board <small>read-only · SICEscrow v<span id="version">…</span> on Base mainnet</small></h1>
+  <div class="meta">
+    contract <a id="contract-link" href="#" target="_blank" rel="noopener"><span id="contract">0x6a156bb17046cb941b79ac7691b242163f98a472</span></a><br>
+    rpc <span id="rpc-used">…</span> · block <span id="block">…</span>
+  </div>
+</header>
+
+<div class="bar">
+  <label for="filter">Filter status</label>
+  <select id="filter">
+    <option value="all">all</option>
+    <option value="Open">open only</option>
+    <option value="Accepted">accepted</option>
+    <option value="Assigned">assigned</option>
+    <option value="Submitted">submitted</option>
+    <option value="Disputed">disputed</option>
+    <option value="Other">other</option>
+  </select>
+  <label><input type="checkbox" id="autorefresh" checked> auto-refresh 60s</label>
+  <button id="refresh">Refresh now</button>
+  <div class="stats">
+    <span>tasks <b id="stat-tasks">–</b></span>
+    <span>open <b id="stat-open">–</b></span>
+    <span>paid out <b id="stat-paid">–</b> USDC</span>
+  </div>
+</div>
+
+<p id="status" class="ok"></p>
+
+<table>
+  <thead>
+    <tr>
+      <th>ID</th><th>Status</th><th>Amount</th><th>Deadline</th>
+      <th class="hide-sm">Poster</th><th class="hide-sm">Worker</th><th>Spec hash</th>
+    </tr>
+  </thead>
+  <tbody id="rows"></tbody>
+</table>
+
+<footer>
+  Pure read-only page: no wallet, no keys, no backend, no third-party scripts, no tracking.
+  Amounts are SICEscrow <code>amount</code> fields in USDC (6 dp); they are escrowed amounts, not a promise of payment.
+  Tasks are read with one batched <code>eth_call</code> per chunk of 8 to keep RPC load low.
+</footer>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// Config: contract is fixed, RPC list is a sane default plus fallbacks.
+// Override at runtime with ?rpc=<url> (first choice) or ?contract=<address>.
+// ---------------------------------------------------------------------------
+const CONTRACT = new URLSearchParams(location.search).get("contract")
+  || "0x6a156bb17046cb941b79ac7691b242163f98a472";
+const RPCS = [
+  new URLSearchParams(location.search).get("rpc"),
+  "https://base-rpc.publicnode.com",
+  "https://base.drpc.org",
+  "https://base.blockpi.network/v1/rpc/public",
+  "https://base.meowrpc.com"
+].filter(Boolean);
+const EXPLORER = "https://basescan.org";
+const CHUNK = 8;            // eth_calls per batched request
+const MAX_TASKS = 300;      // hard stop so the page never hammers an RPC
+const STATUS = ["None","Open","Assigned","Submitted","Disputed","Accepted","Refunded","Resolved","Cancelled"];
+const SEL_NEXT = "0xfdc3d8d7"; // nextTaskId()
+const SEL_GET  = "0x1d65e77e"; // getTask(uint256)
+
+let rpcIndex = 0, timer = null, inflight = false;
+
+const $ = (id) => document.getElementById(id);
+const pad = (n) => n.toString(16).padStart(64, "0");
+const short = (a) => a ? a.slice(0, 6) + "…" + a.slice(-4) : "—";
+
+function say(msg, cls) {
+  const el = $("status");
+  el.textContent = msg;
+  el.className = cls || "";
+}
+
+/** One JSON-RPC request against the current endpoint; throws on transport error. */
+async function rpc(method, params, url) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch(url || RPCS[rpcIndex], {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: ctrl.signal
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const json = await res.json();
+    if (json.error) throw new Error(json.error.message || "rpc error");
+    return json.result;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Batched JSON-RPC: one HTTP request, many eth_calls. Falls back per-endpoint. */
+async function rpcBatch(calls) {
+  const body = calls.map((data, i) => ({
+    jsonrpc: "2.0", id: i + 1, method: "eth_call",
+    params: [{ to: CONTRACT, data }, "latest"]
+  }));
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const res = await fetch(RPCS[rpcIndex], {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: ctrl.signal
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const json = await res.json();
+    if (!Array.isArray(json)) throw new Error("batch rejected");
+    const out = new Map();
+    for (const item of json) {
+      if (item.error) out.set(item.id, null);
+      else out.set(item.id, item.result);
+    }
+    return calls.map((_, i) => out.get(i + 1) ?? null);
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Rotate to the next endpoint, keeping the previous one as last resort. */
+function rotateRpc(reason) {
+  const failed = RPCS[rpcIndex];
+  rpcIndex = (rpcIndex + 1) % RPCS.length;
+  say("RPC " + new URL(failed).host + " failed (" + reason + ") — using " + new URL(RPCS[rpcIndex]).host,
+      "err");
+}
+
+function word(hex, i) {
+  const start = i * 64;
+  if (hex.length < start + 64) return null;
+  return hex.slice(start, start + 64);
+}
+
+function decodeTask(hex, id) {
+  if (!hex || hex === "0x") return null;
+  const w = (i) => word(hex.slice(2), i);
+  const words = [];
+  for (let i = 0; i < 11; i++) {
+    const x = w(i);
+    if (x === null) return null;
+    words.push(x);
+  }
+  const statusIdx = Number(BigInt("0x" + words[7]));
+  return {
+    id,
+    poster: "0x" + words[0].slice(24),
+    worker: "0x" + words[1].slice(24),
+    amount: Number(BigInt("0x" + words[2])) / 1e6,   // USDC, 6 decimals
+    deadline: Number(BigInt("0x" + words[3])),
+    postedAt: Number(BigInt("0x" + words[4])),
+    submittedAt: Number(BigInt("0x" + words[5])),
+    feeBps: Number(BigInt("0x" + words[6])),
+    status: STATUS[statusIdx] || ("Status#" + statusIdx),
+    specHash: "0x" + words[8],
+    resultHash: "0x" + words[9]
+  };
+}
+
+function relative(ts) {
+  if (!ts) return "—";
+  const diff = ts * 1000 - Date.now();
+  const abs = Math.abs(diff);
+  const units = [[86400000, "d"], [3600000, "h"], [60000, "m"]];
+  for (const [ms, label] of units) {
+    if (abs >= ms) {
+      const v = Math.round(abs / ms);
+      return diff >= 0 ? "in " + v + label : v + label + " ago";
+    }
+  }
+  return diff >= 0 ? "just now" : "moments ago";
+}
+
+function utc(ts) {
+  if (!ts) return "—";
+  return new Date(ts * 1000).toISOString().replace(".000", "").replace("T", " ").replace("Z", "Z");
+}
+
+function matches(task, filter) {
+  if (filter === "all") return true;
+  if (filter === "Other") return !["Open","Accepted"].includes(task.status);
+  return task.status === filter;
+}
+
+function render(tasks, filter) {
+  const rows = $("rows");
+  rows.textContent = "";
+  const visible = tasks.filter((t) => matches(t, filter)).sort((a, b) => b.id - a.id);
+
+  for (const t of visible) {
+    const tr = document.createElement("tr");
+    if (t.status === "Open") tr.className = "open";
+
+    const cells = [
+      `<a href="${EXPLORER}/address/${CONTRACT}#readContract" target="_blank" rel="noopener">${t.id}</a>`,
+      `<span class="badge s-${t.status}">${t.status}</span>`,
+      `<span class="num">${t.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}</span>`,
+      `<span class="num">${utc(t.deadline)}<br><span class="muted">${relative(t.deadline)}</span></span>`,
+      `<span class="mono" title="${t.poster}">${short(t.poster)}</span>`,
+      `<span class="mono" title="${t.worker}">${short(t.worker)}</span>`,
+      `<span class="mono" title="${t.specHash}">${t.specHash.slice(0, 10)}…</span>`
+    ];
+    cells.forEach((html, i) => {
+      const td = document.createElement("td");
+      td.innerHTML = html;
+      if (i === 4 || i === 5) td.className = "hide-sm";
+      tr.appendChild(td);
+    });
+    rows.appendChild(tr);
+  }
+
+  $("stat-tasks").textContent = tasks.length;
+  $("stat-open").textContent = tasks.filter((t) => t.status === "Open").length;
+  const paid = tasks.filter((t) => ["Accepted","Resolved"].includes(t.status))
+                     .reduce((s, t) => s + t.amount, 0);
+  $("stat-paid").textContent = paid.toLocaleString(undefined, { maximumFractionDigits: 6 });
+}
+
+/** Try the current endpoint, rotate on failure, then give up with a clear message. */
+async function withFailover(fn) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < RPCS.length; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      rotateRpc(err.message || String(err));
+    }
+  }
+  throw lastErr || new Error("all RPC endpoints failed");
+}
+
+async function load() {
+  if (inflight) return;
+  inflight = true;
+  $("refresh").disabled = true;
+  try {
+    const nextIdHex = await withFailover(() => rpc("eth_call", [{ to: CONTRACT, data: SEL_NEXT }, "latest"]));
+    const nextId = Number(BigInt(nextIdHex));
+    const count = Math.min(Math.max(nextId - 1, 0), MAX_TASKS);
+
+    const tasks = [];
+    for (let start = 1; start <= count; start += CHUNK) {
+      const ids = [];
+      for (let id = start; id < start + CHUNK && id <= count; id++) ids.push(id);
+      const results = await withFailover(() => rpcBatch(ids.map((id) => SEL_GET + pad(id))));
+      results.forEach((hex, i) => {
+        const task = decodeTask(hex, ids[i]);
+        if (task) tasks.push(task);
+      });
+    }
+
+    let version = null;
+    try {
+      // VERSION() is a constant string; keep it optional so a failed call never blocks the board.
+      const raw = await rpc("eth_call", [{ to: CONTRACT, data: "0x54fd4d50" }, "latest"]);
+      if (raw && raw !== "0x") {
+        const len = Number(BigInt("0x" + raw.slice(66, 130)));
+        version = "";
+        for (let i = 0; i < len; i++) {
+          version += String.fromCharCode(parseInt(raw.slice(130 + i * 2, 132 + i * 2), 16));
+        }
+      }
+    } catch (_) { /* version is cosmetic */ }
+
+    const block = await withFailover(() => rpc("eth_blockNumber", []));
+    $("version").textContent = version || "0.3";
+    $("block").textContent = Number(BigInt(block)).toLocaleString();
+    $("rpc-used").textContent = new URL(RPCS[rpcIndex]).host;
+
+    render(tasks, $("filter").value);
+    const heads = tasks.length ? `read ${tasks.length} task(s)` : "contract reports no tasks yet";
+    say(heads + " · " + new Date().toISOString().replace("T", " ").slice(0, 19) + "Z", "ok");
+  } catch (err) {
+    say("Could not read the contract: " + (err.message || err) +
+        " — the public RPC is rate limited or unreachable. Try Refresh, or open ?rpc=<your-endpoint>.", "err");
+  } finally {
+    inflight = false;
+    $("refresh").disabled = false;
+  }
+}
+
+function schedule() {
+  if (timer) clearInterval(timer);
+  if ($("autorefresh").checked) timer = setInterval(load, 60000);
+}
+
+$("refresh").addEventListener("click", load);
+$("filter").addEventListener("change", () => { if (!inflight) load(); });
+$("autorefresh").addEventListener("change", schedule);
+$("contract-link").href = EXPLORER + "/address/" + CONTRACT;
+$("contract").textContent = CONTRACT;
+
+load().then(schedule);
+</script>
+</body>
+</html>
