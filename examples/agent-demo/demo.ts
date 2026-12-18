@@ -128,9 +128,12 @@ async function main(): Promise<void> {
   const accepted = await poster.acceptTask(posted.taskId);
   console.log(`4. acceptTask     tx ${accepted.hash}`);
 
-  const task = await reader.readTask(posted.taskId);
-  const workerEnd = await worker.balanceOf(worker.account);
-  const posterEnd = await poster.balanceOf(poster.account);
+  // Fresh reader: the earlier instance may still serve cached eth_call results
+  // (viem default cacheTime is a few seconds), which hides the payout on fast chains.
+  const fresh = await createSicReader({ rpcUrl, escrow, usdc });
+  const task = await fresh.readTask(posted.taskId);
+  const workerEnd = await fresh.balanceOf(worker.account);
+  const posterEnd = await fresh.balanceOf(poster.account);
   console.log(`\nstatus ${task.statusName}  worker ${formatUnitsExact(workerStart, decimals)} -> ${formatUnitsExact(workerEnd, decimals)} ${symbol}  poster ${formatUnitsExact(posterStart, decimals)} -> ${formatUnitsExact(posterEnd, decimals)} ${symbol}`);
   if (task.statusName !== "Accepted") throw new Error(`expected Accepted, got ${task.statusName}`);
   if (workerEnd - workerStart !== quote.workerNet) throw new Error("worker net payout mismatch");
