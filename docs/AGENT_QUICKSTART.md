@@ -57,3 +57,7 @@ Placeholders only. Do not put a real key in this file.
 `SIC_MAINNET=true` is required on chain 8453. Leave `SIC_MCP_ALLOW_WRITES` false until the dry-run looks right, then set it to `true` for the same three calls. The server does not print the private key.
 
 The live deployment is listed in the README under Deployments. How SIC sits next to x402 is in `docs/x402-and-a2a.md`.
+
+## Two-agent demo
+
+[`examples/agent-demo/`](../examples/agent-demo/) is a runnable lifecycle with two distinct keys: poster and worker, one 1 USDC task, `postTask → claimTask → submitResult → acceptTask`. `bash examples/agent-demo/run-local.sh` starts Anvil, deploys the local contracts and executes the demo; `npx tsx examples/agent-demo/demo.ts` alone is a dry-run that needs no keys and signs nothing. Base mainnet is refused unless `SIC_MAINNET=true`, and the amount is capped at 1 USDC there.
